@@ -7,6 +7,7 @@ import torch.nn as nn
 from huggingface_hub import PyTorchModelHubMixin
 
 import dist
+from models.sampling import ScaleSampling
 from models.basic_var import AdaLNBeforeHead, AdaLNSelfAttn
 from models.helpers import gumbel_softmax_with_rng, sample_with_top_k_top_p_
 from models.vqvae import VQVAE, VectorQuantizer2
@@ -127,7 +128,7 @@ class VAR(nn.Module):
     def autoregressive_infer_cfg(
         self, B: int, label_B: Optional[Union[int, torch.LongTensor]],
         g_seed: Optional[int] = None, cfg=1.5, top_k=0, top_p=0.0,
-        more_smooth=False,
+        more_smooth=False, sampling: Optional[ScaleSampling] = None, trace=None,
     ) -> torch.Tensor:   # returns reconstructed image (B, 3, H, W) in [0, 1]
         """
         only used for inference, on autoregressive mode
@@ -138,8 +139,15 @@ class VAR(nn.Module):
         :param top_k: top-k sampling
         :param top_p: top-p sampling
         :param more_smooth: smoothing the pred using gumbel softmax; only used in visualization, not used in FID/IS benchmarking
-        :return: if returns_vemb: list of embedding h_BChw := vae_embed(idx_Bl), else: list of idx_Bl
+        :param sampling: optional temperature and top-k schedule
+        :param trace: optional list receiving per-image scale statistics
+        :return: decoded images in [0, 1]
         """
+        if trace is not None and sampling is None:
+            sampling = ScaleSampling()
+        if sampling is not None and sampling.final_k is not None:
+            if not (1 <= top_k <= self.V and sampling.final_k <= self.V):
+                raise ValueError('Dynamic top-k requires both endpoints in [1, vocab_size]')
         if g_seed is None: rng = None
         else: self.rng.manual_seed(g_seed); rng = self.rng
         
@@ -172,7 +180,10 @@ class VAR(nn.Module):
             t = cfg * ratio
             logits_BlV = (1+t) * logits_BlV[:B] - t * logits_BlV[B:]
             
-            idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=top_k, top_p=top_p, num_samples=1)[:, :, 0]
+            stage_k = top_k
+            if sampling is not None:
+                logits_BlV, stage_k = sampling.apply(logits_BlV, ratio, top_k, pn, trace)
+            idx_Bl = sample_with_top_k_top_p_(logits_BlV, rng=rng, top_k=stage_k, top_p=top_p, num_samples=1)[:, :, 0]
             if not more_smooth: # this is the default case
                 h_BChw = self.vae_quant_proxy[0].embedding(idx_Bl)   # B, l, Cvae
             else:   # not used when evaluating FID/IS/Precision/Recall

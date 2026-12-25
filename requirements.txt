@@ -1,8 +1,15 @@
-torch~=2.1.0
-
+# Sampling and evaluation (tested on Python 3.13)
+torch==2.9.1
 Pillow
 huggingface_hub
-numpy
+numpy>=2
+tensorflow>=2.20,<2.22
+scipy<1.18
+requests
+matplotlib
+tqdm
+
+# Original training utilities
 pytz
-transformers
 typed-argument-parser
+# For training also install torchvision matching your CUDA build and tensorboard.
